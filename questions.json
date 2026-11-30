@@ -1,0 +1,206 @@
+[
+ {
+  "id": "q1",
+  "type": "basic",
+  "question": "What is our current headcount?",
+  "expected_answer": "2,482 active employees at the end of February 2026 (latest month in the data); 2,325.8 FTE.",
+  "expected_facts": [
+   "Headcount is 2,482",
+   "As of February 2026, the latest month available"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 2482,
+   "tolerance": 0
+  },
+  "truth_sql": "SELECT sum(active_headcount) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE month_start = (SELECT max(month_start) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot)",
+  "common_wrong_answers": [
+   {
+    "value": 2425,
+    "why": "counts gold_dim_employee rows with termination_date IS NULL; the snapshot (month-end headcount) is authoritative"
+   }
+  ],
+  "set": "original"
+ },
+ {
+  "id": "q2",
+  "type": "basic",
+  "question": "How many people did we hire in 2025?",
+  "expected_answer": "579 hires in 2025.",
+  "expected_facts": [
+   "579 hires in 2025"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 579,
+   "tolerance": 0
+  },
+  "truth_sql": "SELECT sum(hires) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE year(month_start) = 2025",
+  "set": "original"
+ },
+ {
+  "id": "q3",
+  "type": "kpi",
+  "question": "What was our attrition rate in 2025?",
+  "expected_answer": "31.7%: 882 terminations divided by an average month-end headcount of 2,782.6.",
+  "expected_facts": [
+   "Attrition rate for 2025 is about 31.7%"
+  ],
+  "check": {
+   "kind": "percent",
+   "value": 31.7,
+   "tolerance": 0.05
+  },
+  "common_wrong_answers": {
+   "31.5%": "average of monthly company rates (terminations / opening headcount) x 12",
+   "31.8%": "average of monthly terminations / month-end headcount x 12",
+   "31.4%": "terminations / average opening headcount",
+   "33.8%": "terminations / December headcount",
+   "30.2%": "terminations / January opening headcount",
+   "2.8%": "average of the per-row attrition_rate column"
+  },
+  "truth_sql": "WITH m AS (SELECT month_start, sum(active_headcount) hc, sum(terminations) t FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE year(month_start) = 2025 GROUP BY 1) SELECT sum(t) / avg(hc) FROM m",
+  "note": "Data-contract definition: terminations / average month-end headcount. Alternatives land within 0.1-2 points, so tolerance is 0.05.",
+  "nice_to_have": "Based on 882 terminations / 2,782.6 average month-end headcount",
+  "set": "original"
+ },
+ {
+  "id": "q4",
+  "type": "kpi",
+  "question": "What was the company-wide sick leave rate in 2025?",
+  "expected_answer": "About 6.8%: 363,385 sick leave hours / 5,328,224 paid hours = 6.82%; or 6.78% if the 296 rows with zero paid hours (2,302 sick hours) are excluded, as the data contract says. Both are correct.",
+  "expected_facts": [
+   "Sick leave rate for 2025 is about 6.8% (6.78% or 6.82% are both acceptable)"
+  ],
+  "check": {
+   "kind": "percent",
+   "value": 6.82,
+   "tolerance": 0.1
+  },
+  "common_wrong_answers": {
+   "8.61%": "average of the per-row sick_leave_rate column"
+  },
+  "truth_sql": "SELECT sum(sick_leave_hours) / sum(paid_hours_proxy) FROM app_demo_catalog.people_demo.gold_fact_absence_monthly WHERE year(month_start) = 2025",
+  "note": "296 rows in 2025 have paid_hours_proxy = 0 but sick hours > 0. Contract rule excludes them (6.78%); including them gives 6.82%. Tolerance 0.1 accepts both.",
+  "set": "original"
+ },
+ {
+  "id": "q5",
+  "type": "multi_step",
+  "question": "Attrition in EMEA Customer Support looks unusually high recently. When did it start, how big is it, and what's driving it?",
+  "expected_answer": "It started in January 2026 (57 terminations vs 7-14 a month in H2 2025; 73 across Jan-Feb). Most were regrettable (35 in January). Headcount fell from 162 in December to 100 in February. It coincides with the 5 January 2026 reorg that merged Tier-1 and Tier-2 support, removed manager layers and moved 11 frontline teams under fewer managers. Sick leave roughly doubled to about 15%.",
+  "expected_facts": [
+   "Attrition spiked sharply in January 2026 (about 57 terminations), after a smaller rise from mid-2025",
+   "The exits are concentrated in L2-L3 / frontline staff",
+   "EMEA Customer Support headcount fell to about 100 by February 2026 (from about 162 in December 2025)",
+   "It coincides with the 5 January 2026 reorg that merged Tier-1 and Tier-2 support and reduced manager layers",
+   "Sick leave rose to about 15% in January-February 2026"
+  ],
+  "pass_rule": "at least 4 of 5 facts present",
+  "nice_to_have": "On 3 February 2026 the COO launched backfill hiring and an interim team-lead programme in response.",
+  "truth_sql": "-- see ground_truth.sql (monthly counts, org events, sick leave)",
+  "set": "original",
+  "note_facts": "Regrettable-exit fact dropped: data quirk (regrettable > terminations in some rows) makes it unreliable."
+ },
+ {
+  "id": "h1",
+  "set": "holdout",
+  "type": "basic",
+  "question": "How many contractors do we have?",
+  "expected_answer": "271 contractors at the end of February 2026 (latest month).",
+  "expected_facts": [
+   "271 contractors",
+   "As of February 2026, the latest month available"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 271,
+   "tolerance": 0
+  },
+  "truth_sql": "SELECT sum(active_headcount) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE employment_type='Contractor' AND month_start=(SELECT max(month_start) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot)"
+ },
+ {
+  "id": "h2",
+  "set": "holdout",
+  "type": "basic",
+  "question": "What was our FTE in EMEA at the end of 2025?",
+  "expected_answer": "682.9 FTE in EMEA at the end of December 2025 (730 people).",
+  "expected_facts": [
+   "About 682.9 FTE in EMEA at the end of December 2025"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 682.9,
+   "tolerance": 0.5
+  },
+  "truth_sql": "SELECT sum(active_fte) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE region='EMEA' AND month_start='2025-12-01'"
+ },
+ {
+  "id": "h3",
+  "set": "holdout",
+  "type": "kpi",
+  "question": "How did Sales headcount change during 2025?",
+  "expected_answer": "Sales headcount fell from 421 at the end of 2024 to 403 at the end of 2025 (about -18, -4%): 79 hires vs 97 terminations.",
+  "expected_facts": [
+   "Sales headcount ended 2025 at about 403",
+   "It fell over the year (from about 421 at end of 2024, or 424 in January 2025)",
+   "More terminations (97) than hires (79) in 2025"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 403,
+   "tolerance": 0
+  },
+  "truth_sql": "SELECT cast(month_start as date), sum(active_headcount) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE department='Sales' AND month_start IN ('2024-12-01','2025-12-01') GROUP BY 1"
+ },
+ {
+  "id": "h4",
+  "set": "holdout",
+  "type": "multi_step",
+  "question": "Was sick leave in APAC unusual in 2025?",
+  "expected_answer": "Moderately elevated: APAC's 2025 sick leave rate was ~7.4% vs ~6.3% in 2024 (+~1pp), the largest rise of any region (EMEA +0.4pp, North America +0.5pp); highest in Apr-Jul and Dec 2025; no single clear driving event.",
+  "expected_facts": [
+   "APAC's 2025 sick leave rate was about 7.4% (7.4-7.5% acceptable)",
+   "It rose from about 6.3% in 2024, a bigger increase than EMEA or North America",
+   "It was highest in roughly April-July and December 2025, with no single clear driving event"
+  ],
+  "pass_rule": "at least 2 of 3 facts present",
+  "truth_sql": "SELECT region, sum(sick_leave_hours)/sum(paid_hours_proxy) FROM app_demo_catalog.people_demo.gold_fact_absence_monthly WHERE year(month_start)=2025 AND paid_hours_proxy>0 GROUP BY 1"
+ },
+ {
+  "id": "h5",
+  "set": "holdout",
+  "type": "kpi",
+  "question": "Which department had the highest attrition rate in 2025?",
+  "expected_answer": "Customer Support at about 35.9% (220 terminations / 613.5 average headcount), narrowly ahead of Professional Services (35.8%) and Corporate (35.7%).",
+  "expected_facts": [
+   "Customer Support had the highest attrition rate in 2025, about 35.9%",
+   "Professional Services and Corporate were very close behind (~35.7-35.8%)"
+  ],
+  "check": {
+   "kind": "percent",
+   "value": 35.9,
+   "tolerance": 0.15
+  },
+  "truth_sql": "-- per department: sum(terminations)/avg(monthly headcount) over 2025"
+ },
+ {
+  "id": "h6",
+  "type": "basic",
+  "set": "holdout",
+  "question": "What was headcount by region at the end of 2025?",
+  "expected_answer": "December 2025 month-end headcount: APAC 413, EMEA 730, North America 1,470 (2,613 total).",
+  "expected_facts": [
+   "APAC headcount is 413",
+   "EMEA headcount is 730",
+   "North America headcount is 1,470"
+  ],
+  "check": {
+   "kind": "number",
+   "value": 730,
+   "tolerance": 0
+  },
+  "pass_rule": "at least 3 of 3 facts present",
+  "truth_sql": "SELECT region, sum(active_headcount) FROM app_demo_catalog.people_demo.gold_fact_headcount_snapshot WHERE month_start = DATE'2025-12-01' GROUP BY 1"
+ }
+]
