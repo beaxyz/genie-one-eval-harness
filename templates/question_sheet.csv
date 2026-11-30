@@ -1,0 +1,2 @@
+question,expected_answer,genie_link,genie_agent_expected
+"(example) How many people work in EMEA right now?","1,240 active employees (as of end of October)","https://<workspace-host>/one/chat/threads/<conversation-id>?o=<workspace-id>",Y

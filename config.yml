@@ -1,0 +1,52 @@
+# Genie One eval: the ONLY file you need to edit.
+# Every workspace, table, path and login lives here; nothing is hard-coded in the code.
+# Fill in each <...> value. Lines marked (optional) can stay as they are.
+
+workspace:
+  host: https://<workspace-host>              # the workspace the Genie plugin points to (prod recommended)
+  workspace_id: "<workspace-id>"              # number in ?o=... of any workspace URL
+  sql_warehouse_id: <warehouse-id>            # used to read the trace table and write results
+
+auth:
+  # How the tools sign in to Databricks. Use a Databricks CLI profile (OAuth, `databricks auth login`).
+  databricks_profile: <cli-profile-name>
+  # How the re-run tool reaches the Genie One MCP server:
+  #   "direct" - straight to the MCP URL with the profile above (no extra tools)
+  #   "ug"     - through the Unity Gateway CLI (`ug mcp-proxy`), if installed
+  mcp_connection: direct
+  ug_path: ug                                 # (optional) only used when mcp_connection = ug
+
+genie:
+  # Genie One MCP endpoint, i.e. the same one the ChatGPT/Codex plugin uses
+  mcp_url: https://<workspace-host>/ai-gateway/mcp-services/system.ai.genie_one_mcp
+
+traces:
+  # Unity Gateway trace table where Genie One traces land (Genie One tracing must be turned on)
+  table: <catalog>.<schema>.<trace-table>
+  lookback_days: 14                           # (optional) how far back to search for traces
+
+questions:
+  # The filled-in question sheet (copy of templates/question_sheet.csv), as a UC volume path or a local path
+  sheet: /Volumes/<catalog>/<schema>/<volume>/question_sheet.csv
+
+collector:
+  # Runs on a tester's laptop: reads the ChatGPT/Codex app's local session logs (timings + Genie IDs only)
+  sessions_dir: ~/.codex/sessions             # (optional) default location of the app's logs
+  originators: [codex_work_desktop]           # (optional) work-mode chats in the ChatGPT/Codex app
+  # Where testers' timing files are uploaded (a UC volume folder they can write to)
+  upload_to: /Volumes/<catalog>/<schema>/<volume>/collector/
+
+results:
+  table: <catalog>.<schema>.genie_eval_results    # scored rows, for a dashboard
+  mlflow_experiment: /Shared/genie-one-eval       # one MLflow run per curation round
+
+scoring:
+  number_tolerance_pct: 1.0                   # (optional) numeric answers within this % count as correct
+  judge_endpoint: <serving-endpoint-name>     # model used by the MLflow judge for fact-based answers
+
+rerun:
+  # Replays the question sheet through view_ask (same calls as the app) after each curation change
+  round_name: baseline                        # label for this round, e.g. baseline, +certification, +metric-views, +pages
+  repeats: 1                                  # (optional) runs per question
+  poll_interval_s: 1.5                        # (optional) how often to check Genie, like the app panel
+  timeout_s: 600                              # (optional)
