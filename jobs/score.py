@@ -8,7 +8,7 @@ Answers come from the re-run tool's files (~/.genie_one_eval/rerun/) and/or the 
 (UC volume or a local folder), joined with Genie's trace on response_id for the question, answer,
 citations and Genie's time split.
 
-    uv run jobs/score.py --sheet templates/question_sheet_trial.csv --round trial-baseline --rerun latest
+    uv run jobs/score.py --sheet my_questions.csv --round baseline --rerun latest
     uv run jobs/score.py --round week1 --collector-local ~/.genie_one_eval/collector
 """
 from __future__ import annotations

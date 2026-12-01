@@ -2,7 +2,26 @@
 
 Measures how accurately and how fast Genie One answers real questions asked through the ChatGPT/Codex app, and how that changes as you curate (certification, metric views, Pages, instructions).
 
-> **Status: ready for trials.** `config.yml`, the question sheet, the **collector**, **trace enrichment**, the **re-run tool** and **scoring + MLflow** are tested on macOS against the ChatGPT/Codex app and FEVM. Results live in MLflow (per-question scores, timings and traces), so no separate dashboard or Asset Bundle is needed. Windows is untested. `geval.py`, `sql/` and `viewask/` are dry-run code, kept until the new path has replaced them.
+> **Status: ready for trials.** The collector, trace enrichment, re-run tool and scoring + MLflow have been tested end to end on macOS with the ChatGPT/Codex app. Results live in MLflow (per-question scores, timings and traces), so no separate dashboard or deployment is needed. Windows is untested.
+
+## Before you start (prerequisites)
+
+Your Databricks admin and the organiser need these in place before testers start. All the values go into `config.yml`.
+
+| # | What | Who | Goes in `config.yml` |
+|---|---|---|---|
+| 1 | **Genie One** turned on for the workspace testers will use (prod recommended, so answers come from real, curated data) | Admin | `workspace.host`, `workspace.workspace_id` |
+| 2 | **The ChatGPT/Codex app in work mode, with the Genie plugin** connected to that workspace's Genie One MCP endpoint (`https://<workspace-host>/ai-gateway/mcp-services/system.ai.genie_one_mcp`). Testers must use **work mode**: only work-mode chats are logged on the laptop | Admin / IT | `genie.mcp_url` |
+| 3 | **Genie One tracing turned on**, so every Genie answer lands in a Unity Catalog trace table, and the organiser can `SELECT` from it. Traces can take a few minutes to appear | Admin | `traces.table` |
+| 4 | **A SQL warehouse** the organiser can use (`CAN USE`), to read the trace table | Admin | `workspace.sql_warehouse_id` |
+| 5 | **A UC volume folder for the collector's files.** Testers need `USE CATALOG`, `USE SCHEMA` and `WRITE VOLUME` on it; the organiser needs `READ VOLUME` | Admin | `collector.upload_to` |
+| 6 | **An MLflow experiment path** the organiser can write to (for example `/Shared/genie-one-eval`); share it with whoever should see the results | Organiser | `results.mlflow_experiment` |
+| 7 | **A model for the LLM judge**: a serving endpoint the organiser can query, or leave it blank to use Databricks' built-in judge (needs partner-powered AI features turned on) | Admin | `scoring.judge_endpoint` |
+| 8 | **A Databricks CLI profile** for every tester and the organiser, signed in as themselves with OAuth (`databricks auth login`), not a shared or service-principal login: Genie only returns each person's own conversations, which the memory check needs | Everyone | `auth.databricks_profile` |
+| 9 | **Laptops can install and run `uv` and the Databricks CLI** (may need IT for admin rights), and reach PyPI (or your internal package mirror, via `UV_INDEX_URL`) and the workspace | IT | — |
+| 10 | *(re-run rounds only)* a **test user** for before / after curation rounds, ideally with no Genie history so results aren't helped by memory | Admin | — |
+
+> **Customer-managed keys (CMK):** if your account uses CMK for managed services, check with your Databricks account team that Genie One tracing (3) writes to your trace table before you start. Everything else here works the same with CMK.
 
 ## Who does what
 
@@ -80,9 +99,9 @@ For each Genie answer, one row combining the app's log, Genie's step list and Ge
 | The app's log (collector) | when you sent the message, when the app called Genie, when the app's turn ended; `app_before_genie_ms`, `e2e_ms` (message sent → Genie's final answer) |
 | Genie's step list (collector) | `used_memory`, `sql_count`, `agent_calls`, the step names and timings |
 | Genie's trace (enrichment) | who asked, the question and Genie's answer, what Genie cited, Genie's time split: `search_plan_ms`, `querying_ms`, `writing_ms` |
-| The question sheet (matching, coming next) | the expected answer, so each Genie answer can be scored right / wrong |
+| The question sheet (scoring) | the expected answer, so each Genie answer can be scored right / wrong |
 
-Example from the trial run (one question, ChatGPT app, `view_ask`):
+Example (one question, ChatGPT app, `view_ask`):
 
 | App before Genie | Genie: search & plan | querying | writing | Genie total | End to end | Memory | SQL |
 |---|---|---|---|---|---|---|---|
@@ -96,9 +115,9 @@ The collector never writes your questions, Genie's answers or any SQL to its fil
 
 ### Setting up
 
-1. Fill in every `<...>` value in **`config.yml`**: the workspace, a SQL warehouse, the Genie One MCP URL, the trace table, a UC volume testers can write to (`collector.upload_to`), and the profile name testers will sign in with. Scripts stop with the field's name if a placeholder is left.
-2. Give testers this folder (a zip or the repo link), with the filled-in `config.yml`, and the question sheet (`templates/question_sheet.csv`, or a shared copy).
-3. Requirements: Genie One traces turned on and readable (`traces.table`); the Genie plugin connected to `workspace.host`; testers can write to `collector.upload_to`.
+1. Check the [prerequisites](#before-you-start-prerequisites) are in place.
+2. Fill in every `<...>` value in **`config.yml`** (see the table above for which prerequisite each comes from). Scripts stop with the field's name if a placeholder is left.
+3. Give testers this folder (a zip or the repo link), with the filled-in `config.yml`, and the question sheet (`templates/question_sheet.csv`, or a shared copy).
 
 ### Collector options
 
@@ -145,12 +164,14 @@ uv run jobs/rerun.py --round baseline
 uv run jobs/score.py --round baseline --rerun latest
 ```
 
-### Trial run (FEVM people_demo)
+### A first trial run
 
-`templates/question_sheet_trial.csv` holds eleven questions with known answers on the FEVM `people_demo` data: five basic lookups (one a breakdown), three KPIs, and three complex ("what happened and why", a comparison, an investigation).
+Before testers start, try it end to end with about ten questions whose answers you know: a few simple lookups, a couple of defined KPIs, and two or three complex ones ("what changed and why", a comparison). Put them in a copy of `templates/question_sheet.csv`, for example `my_questions.csv`.
 
-- **Re-run path (no app):** `uv run jobs/rerun.py --config config.local.yml --sheet templates/question_sheet_trial.csv --round trial-baseline`, then `uv run jobs/score.py --config config.local.yml --sheet templates/question_sheet_trial.csv --round trial-baseline --rerun latest`
-- **Tester path (app):** ask the questions in the ChatGPT/Codex app and paste each Genie link into the sheet, then `uv run collector/collect.py --config config.local.yml --no-upload` and `uv run jobs/score.py --config config.local.yml --sheet <your sheet> --round trial-app --collector-local ~/.genie_one_eval/collector`
+- **Re-run path (no app):** `uv run jobs/rerun.py --sheet my_questions.csv --round trial`, then `uv run jobs/score.py --sheet my_questions.csv --round trial --rerun latest`
+- **Tester path (app):** ask the same questions in the ChatGPT/Codex app (work mode), each in a new chat, one at a time, and paste each Genie link into the sheet. Then `uv run collector/collect.py` and `uv run jobs/score.py --sheet my_questions.csv --round trial-app --collector-volume`
+
+Open the MLflow experiment: each round is a run, with one row per question (its scores, timings and Genie's timeline).
 
 ---
 
@@ -210,7 +231,7 @@ Genie One remembers each user's past conversations, which can make repeat questi
 
 ```
 config.yml                  # the only file to edit
-templates/                  # question sheet (blank) + trial sheet
+templates/                  # question sheet (blank, with one example row)
 collector/collect.py        # laptop script: app session logs + Genie steps → timings, IDs → UC volume
 genie_one_eval/             # shared code: config, app-log parser, Genie One MCP client, traces
 jobs/enrich.py              # joins collector rows with Genie's traces (for inspection)

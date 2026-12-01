@@ -9,7 +9,7 @@ steps and memory use. Use it to compare curation rounds like for like (baseline,
 No app is involved, so there's no app-side time: Genie's own time comes from the traces.
 Output stays on this machine (~/.genie_one_eval/rerun/), with Genie's answer text for scoring.
 
-    uv run jobs/rerun.py --sheet templates/question_sheet_trial.csv --round baseline
+    uv run jobs/rerun.py --sheet my_questions.csv --round baseline
     uv run jobs/rerun.py --round +certification --only 0,3      # sheet rows 0 and 3 only
 """
 from __future__ import annotations

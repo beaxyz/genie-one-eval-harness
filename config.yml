@@ -5,7 +5,7 @@
 workspace:
   host: https://<workspace-host>              # the workspace the Genie plugin points to (prod recommended)
   workspace_id: "<workspace-id>"              # number in ?o=... of any workspace URL
-  sql_warehouse_id: <warehouse-id>            # used to read the trace table and write results
+  sql_warehouse_id: <warehouse-id>            # used to read the trace table
 
 auth:
   # How the tools sign in to Databricks. Use a Databricks CLI profile (OAuth, `databricks auth login`).
@@ -37,12 +37,13 @@ collector:
   upload_to: /Volumes/<catalog>/<schema>/<volume>/collector/
 
 results:
-  table: <catalog>.<schema>.genie_eval_results    # scored rows, for a dashboard
-  mlflow_experiment: /Shared/genie-one-eval       # one MLflow run per curation round
+  mlflow_experiment: /Shared/genie-one-eval       # one MLflow run per round (scores, timings, traces)
 
 scoring:
   number_tolerance_pct: 1.0                   # (optional) numeric answers within this % count as correct
-  judge_endpoint: <serving-endpoint-name>     # model used by the MLflow judge for fact-based answers
+  # (optional) serving endpoint for the MLflow judge on fact-based answers. Leave blank to use
+  # Databricks' built-in judge, which needs partner-powered AI features turned on.
+  judge_endpoint:
 
 rerun:
   # Replays the question sheet through view_ask (same calls as the app) after each curation change

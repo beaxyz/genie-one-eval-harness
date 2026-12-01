@@ -1,19 +1,8 @@
 # Python
 __pycache__/
 *.pyc
-# Eval outputs (regenerable, kept local)
-results/
-# Codex homes: keep only the eval configs, AGENTS.md and custom skills; never state, logs, sessions or caches
-codex_homes/*/*
-codex_homes/*/.*
-!codex_homes/*/config.toml
-!codex_homes/*/AGENTS.md
-!codex_homes/*/skills/
-codex_homes/*/skills/.system/
 # OS
 .DS_Store
-# Raw MCP probe outputs/logs: Genie panel data can embed short-lived access tokens
-viewask/*.json
-viewask/*.log
-# Local test configs (real workspace values): never commit
+# Local configs and sheets with real workspace values: never commit
 config.local.yml
+templates/*_trial.csv
