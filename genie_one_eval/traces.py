@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from . import config as C
 
@@ -99,9 +100,25 @@ def _agent_ids(args: list | None) -> list[str]:
     return sorted(set(ids))
 
 
-def fetch(cfg: dict, response_ids: list[str] | None = None, days: int | None = None) -> list[dict]:
-    """Genie answers from the trace table, by response ID (or every answer in the window if None)."""
-    from databricks.sdk import WorkspaceClient
+TIMELINE_SQL = """
+WITH spans AS (
+  SELECT * FROM {table}
+  WHERE date >= current_date() - INTERVAL {days} DAYS
+    AND attributes:workspace_id::string = :workspace_id
+),
+roots AS (
+  SELECT trace_id, attributes:['databricks.genie.response_id']::string AS response_id
+  FROM spans WHERE name = '{root}' AND {where}
+)
+SELECT r.response_id, s.name, s.start_time_unix_nano AS start_ns, s.end_time_unix_nano AS end_ns,
+       s.attributes:['gen_ai.tool.call.arguments']::string AS args
+FROM spans s JOIN roots r USING (trace_id)
+WHERE s.name = '{root}' OR s.name LIKE 'execute_tool %'
+ORDER BY r.response_id, s.start_time_unix_nano
+"""
+
+
+def _prepare(cfg: dict, response_ids: list[str] | None, days: int | None):
     from databricks.sdk.service.sql import StatementParameterListItem as P
 
     table = C.get(cfg, "traces.table")
@@ -114,23 +131,54 @@ def fetch(cfg: dict, response_ids: list[str] | None = None, days: int | None = N
         names = [f"r{i}" for i in range(len(response_ids))]
         params += [P(name=n, value=v) for n, v in zip(names, response_ids)]
         where = f"attributes:['databricks.genie.response_id']::string IN ({', '.join(':' + n for n in names)})"
-    sql = SQL.format(table=table, days=days, root=ROOT_SPAN, where=where)
+    return table, days, params, where
+
+
+def timeline(cfg: dict, response_ids: list[str], days: int | None = None) -> dict[str, list[dict]]:
+    """Each answer's Genie spans with real start / end times (ns): the root span, every SQL query
+    and Genie agent call (with its query or arguments). For drawing the answer's trace in MLflow."""
+    table, days, params, where = _prepare(cfg, response_ids, days)
+    rows = _run(cfg, TIMELINE_SQL.format(table=table, days=days, root=ROOT_SPAN, where=where), params)
+    out: dict[str, list[dict]] = {}
+    for x in rows:
+        args = {}
+        try:
+            args = json.loads(x.get("args") or "{}") or {}
+        except ValueError:
+            pass
+        out.setdefault(x["response_id"], []).append({
+            "name": x["name"], "start_ns": int(x["start_ns"]), "end_ns": int(x["end_ns"]),
+            "query": args.get("query") if isinstance(args, dict) else None,
+        })
+    return out
+
+
+def fetch(cfg: dict, response_ids: list[str] | None = None, days: int | None = None) -> list[dict]:
+    """Genie answers from the trace table, by response ID (or every answer in the window if None)."""
+    table, days, params, where = _prepare(cfg, response_ids, days)
+    rows = _run(cfg, SQL.format(table=table, days=days, root=ROOT_SPAN, where=where), params)
+    return [_shape(x) for x in rows]
+
+
+def _run(cfg: dict, sql: str, params: list) -> list[dict]:
+    from databricks.sdk import WorkspaceClient
 
     w = WorkspaceClient(profile=C.get(cfg, "auth.databricks_profile"))
     r = w.statement_execution.execute_statement(statement=sql, warehouse_id=C.get(cfg, "workspace.sql_warehouse_id"),
                                                 parameters=params, wait_timeout="50s")
     while r.status.state.value in ("PENDING", "RUNNING"):
+        time.sleep(1)
         r = w.statement_execution.get_statement(r.statement_id)
     if r.status.state.value != "SUCCEEDED":
         raise RuntimeError(f"Trace query {r.status.state.value}: {r.status.error.message if r.status.error else ''}")
     cols = [c.name for c in r.manifest.schema.columns]
-    rows = [dict(zip(cols, v)) for v in (r.result.data_array or [])]
+    rows = [dict(zip(cols, v)) for v in ((r.result.data_array if r.result else None) or [])]
     # More result chunks for large windows
     chunk = r.result
     while chunk and chunk.next_chunk_index:
         chunk = w.statement_execution.get_statement_result_chunk_n(r.statement_id, chunk.next_chunk_index)
         rows += [dict(zip(cols, v)) for v in (chunk.data_array or [])]
-    return [_shape(x) for x in rows]
+    return rows
 
 
 def _shape(x: dict) -> dict:

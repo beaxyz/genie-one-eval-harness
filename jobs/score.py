@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -55,6 +56,48 @@ def collector_rows(cfg: dict, local: str | None, use_volume: bool) -> list[dict]
         if rid and (rid not in latest or r.get("collected_at", "") > latest[rid].get("collected_at", "")):
             latest[rid] = {**r, "source": "app"}
     return list(latest.values())
+
+
+def build_trace(client, exp_id: str, run_id: str, r: dict, spans: list[dict], outputs: dict, tags: dict) -> str:
+    """One MLflow trace per question with Genie's real timeline (times from Genie's own trace):
+      root = the whole wait (app: message sent -> Genie's answer; re-run: Genie's total)
+        app: model decides, calls Genie     (app answers only)
+        Genie One
+          search & plan -> each SQL query / Genie agent call -> writing answer"""
+    root_g = next((s for s in spans if s["name"] == traces.ROOT_SPAN), None)
+    tools = [s for s in spans if s["name"].startswith("execute_tool")]
+    g0, g1 = (root_g["start_ns"], root_g["end_ns"]) if root_g else (None, None)
+    sent = r.get("sent_at_ms")
+    called = r.get("genie_called_at_ms")
+    fin = r.get("final_answer_after_call_ms")
+    ns = lambda ms: int(ms * 1_000_000)
+    start = ns(sent) if sent else (g0 or (ns(called) if called else None))
+    end = max(x for x in [g1, ns(called + fin) if (called and fin is not None) else None, start] if x)
+    root = client.start_trace(name="question", span_type="AGENT", inputs={"question": r["sheet_question"]},
+                              experiment_id=exp_id, run_id=run_id, start_time_ns=start, tags=tags)
+    tid, rid = root.trace_id, root.span_id
+    if sent and called:
+        s = client.start_span("app: model decides, calls Genie", tid, rid, span_type="CHAIN", start_time_ns=ns(sent))
+        client.end_span(tid, s.span_id, end_time_ns=ns(called))
+    if root_g:
+        g = client.start_span("Genie One", tid, rid, span_type="AGENT", start_time_ns=g0,
+                              attributes={"response_id": r.get("response_id"), "channel": r.get("channel")})
+        first = tools[0]["start_ns"] if tools else g1
+        last = max((t["end_ns"] for t in tools), default=g1)
+        sp = client.start_span("search & plan", tid, g.span_id, span_type="RETRIEVER", start_time_ns=g0)
+        client.end_span(tid, sp.span_id, end_time_ns=first)
+        for t in tools:
+            is_sql = t["name"] == "execute_tool execute_sql_query"
+            name = "SQL query" if is_sql else ("Genie agent call" if "ask_genie_space" in t["name"]
+                                               else t["name"].replace("execute_tool ", ""))
+            x = client.start_span(name, tid, g.span_id, span_type="TOOL", start_time_ns=t["start_ns"],
+                                  inputs={"query": t["query"]} if t.get("query") else None)
+            client.end_span(tid, x.span_id, end_time_ns=t["end_ns"])
+        wr = client.start_span("writing answer", tid, g.span_id, span_type="LLM", start_time_ns=last)
+        client.end_span(tid, wr.span_id, end_time_ns=g1)
+        client.end_span(tid, g.span_id, end_time_ns=g1)
+    client.end_trace(tid, outputs=outputs, end_time_ns=end)
+    return tid
 
 
 def main() -> int:
@@ -138,10 +181,37 @@ def main() -> int:
 
         timing_scorers = [_measure(n) for n in ("genie_total_s", "search_plan_s", "querying_s", "writing_s",
                                                 "e2e_s", "app_before_genie_s", "sql_count", "used_memory")]
-        data = [{"inputs": {"question": r["sheet_question"]},
-                 "outputs": {"response": r["answer"], "measures": measures(r)},
-                 "expectations": {"expected_response": r["expected_answer"]}} for r in rows]
-        with mlflow.start_run(run_name=rnd):
+        spans_by = traces.timeline(cfg, [r["response_id"] for r in rows])
+        client = mlflow.MlflowClient()
+        with mlflow.start_run(run_name=rnd) as run:
+            # One trace per question with Genie's real timeline; the evaluation runs on these traces.
+            built = []
+            for r in rows:
+                outputs = {"response": r["answer"], "measures": measures(r)}
+                tid = build_trace(client, run.info.experiment_id, run.info.run_id, r,
+                                  spans_by.get(r["response_id"], []), outputs,
+                                  {"round": rnd, "source": str(r.get("source", "")), "sheet_index": str(r["sheet_index"])})
+                built.append((r, tid, outputs))
+            # Traces upload in the background: flush, then read each back (with a short retry).
+            if hasattr(mlflow, "flush_trace_async_logging"):
+                mlflow.flush_trace_async_logging()
+            data = []
+            for r, tid, outputs in built:
+                tr = None
+                for _ in range(10):
+                    tr = mlflow.get_trace(tid)
+                    if tr is not None:
+                        break
+                    time.sleep(2)
+                row = {"inputs": {"question": r["sheet_question"]}, "outputs": outputs,
+                       "expectations": {"expected_response": r["expected_answer"]}}
+                if tr is not None:
+                    row["trace"] = tr
+                data.append(row)
+            if any("trace" not in d for d in data):
+                print("Some traces weren't readable yet; those rows are evaluated without their timeline.")
+                for d in data:
+                    d.pop("trace", None)
             sources = sorted({r.get("source", "") for r in rows})
             mlflow.log_params({"round": rnd, "sources": ",".join(sources), "sheet_rows": len(sheet),
                                "matched": len(rows), "number_tolerance_pct": tol})

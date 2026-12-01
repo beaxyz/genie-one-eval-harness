@@ -129,7 +129,7 @@ Needs read access to the trace table and a SQL warehouse (`workspace.sql_warehou
 - **LLM judge:** MLflow's Correctness judge against the expected answer, for every row (`scoring.judge_endpoint`, or MLflow's default judge if left blank)
 - **correct** = the number check where the expected answer has headline numbers, else the judge
 
-It logs one MLflow run per round to `results.mlflow_experiment`: per-question assessments, a `scores.json` table, and metrics (`accuracy`, `number_accuracy`, `judge_accuracy`, `genie_total_s_p50/p95`, `search_plan_s_mean`, `querying_s_mean`, `writing_s_mean`, `e2e_s_p50/p95`, `memory_used_rate`, `sql_count_mean`, `agent_routed_when_expected`).
+It logs one MLflow run per round to `results.mlflow_experiment`: a **trace per question with Genie's real timeline** (click a question in the evaluation view: app time, then Genie One → search & plan → each SQL query, with its query → writing answer), per-question assessments (correctness, number check, and each timing, SQL count and memory as its own column), a `scores.json` table, and metrics (`accuracy`, `number_accuracy`, `judge_accuracy`, `genie_total_s_p50/p95`, `search_plan_s_mean`, `querying_s_mean`, `writing_s_mean`, `e2e_s_p50/p95`, `memory_used_rate`, `sql_count_mean`, `agent_routed_when_expected`).
 
 ```bash
 uv run jobs/score.py --round week1 --collector-volume                 # testers' app answers
