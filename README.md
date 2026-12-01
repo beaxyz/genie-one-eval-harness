@@ -157,12 +157,40 @@ uv run jobs/score.py --round baseline --rerun latest
 ## How it works
 
 ```
- testers ask in the app ──► Genie One trace table ──┐
-        │                                            ├──► match ──► score ──► MLflow run + results table
-        └─ question sheet (question, expected answer, Genie link)
- collector on a laptop ──► app-side timings, memory ┘
- re-run tool ──► replays the sheet after each curation change (controlled, memory-aware)
+ 1. ASK            Genie One answers each question
+                   (a tester in the ChatGPT/Codex app, or jobs/rerun.py for a curation round)
+                         │  response_id
+                         ▼
+ 2. COLLECT        app session log (collector)  ──► sent / called times, memory, Genie's steps
+                   Genie One trace table        ──► question, answer, Genie's spans + times
+                         │
+                         ▼
+ 3. MATCH          each question-sheet row ↔ its Genie answer (re-run row, Genie link, or question text)
+                         │
+                         ▼
+ 4. BUILD TRACES   jobs/score.py logs one MLflow trace per question, from Genie's real spans:
+                   question ─┬─ app: model decides, calls Genie        (app answers only)
+                             └─ Genie One ─┬─ search & plan
+                                           ├─ SQL query × n  (each with its query)
+                                           └─ writing answer
+                         │
+                         ▼
+ 5. EVALUATE       mlflow.genai.evaluate(those traces + the sheet's expected answers)
+                   scorers: correctness (LLM judge) · number_match · and one per metric, read
+                   from the trace: genie_total_s · search_plan_s · querying_s · writing_s ·
+                   e2e_s · app_before_genie_s · sql_count · used_memory
+                         │
+                         ▼
+ 6. SAVE + CHECK   MLflow attaches each score to its question's trace; score.py then checks every
+                   trace has all its values and re-saves any that didn't land. Run-level metrics
+                   (accuracy, p50 / p95) and a scores.json table are logged on the run.
+                         │
+                         ▼
+ 7. VIEW           MLflow evaluation run: one row per question (its trace + its scores);
+                   click a row for Genie's timeline
 ```
+
+Note: MLflow's `evaluate` works on its own copy of each trace (it copies traces handed to it into the evaluation run), which is why step 6 checks the saved scores rather than assuming they all landed.
 
 1. **Question sheet.** Testers note questions they already know the answer to.
 2. **Live usage.** Testers ask in the ChatGPT/Codex app as normal. Genie One traces record each answer.

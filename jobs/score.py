@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import time
@@ -25,6 +26,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from genie_one_eval import config as C, scoring, traces  # noqa: E402
 
 HOME = Path.home() / ".genie_one_eval"
+APP_SPAN = "app: model decides, calls Genie"
+METRICS = ("genie_total_s", "search_plan_s", "querying_s", "writing_s", "e2e_s", "app_before_genie_s",
+           "sql_count", "used_memory")
+
+
+def trace_metrics(trace) -> dict:
+    """Timing / count / memory metrics read from a question's trace spans: the documented pattern for
+    code-based scorers (docs.databricks.com/aws/en/mlflow3/genai/eval-monitor/code-based-scorer-examples)."""
+    if trace is None or trace.data is None:
+        return {}
+    spans = trace.data.spans
+    named = lambda n: [s for s in spans if s.name == n]
+    secs = lambda ss: round(sum(s.end_time_ns - s.start_time_ns for s in ss) / 1e9, 1) if ss else None
+    genie, app = named("Genie One"), named(APP_SPAN)
+    tools = [s for s in spans if s.name in ("SQL query", "Genie agent call")]
+    roots = [s for s in spans if not s.parent_id]
+    m = {
+        "genie_total_s": secs(genie),
+        "search_plan_s": secs(named("search & plan")),
+        "querying_s": round((max(s.end_time_ns for s in tools) - min(s.start_time_ns for s in tools)) / 1e9, 1) if tools else None,
+        "writing_s": secs(named("writing answer")),
+        "app_before_genie_s": secs(app),
+        "e2e_s": secs(roots) if app else None,           # message sent -> Genie's answer (app answers only)
+        "sql_count": len(named("SQL query")) if genie else None,
+        "used_memory": genie[0].get_attribute("used_memory") if genie else None,
+    }
+    return {k: v for k, v in m.items() if v is not None}
 
 
 def rerun_rows(spec: str | None, rnd: str) -> list[dict]:
@@ -77,11 +105,13 @@ def build_trace(client, exp_id: str, run_id: str, r: dict, spans: list[dict], ou
                               experiment_id=exp_id, run_id=run_id, start_time_ns=start, tags=tags)
     tid, rid = root.trace_id, root.span_id
     if sent and called:
-        s = client.start_span("app: model decides, calls Genie", tid, rid, span_type="CHAIN", start_time_ns=ns(sent))
+        s = client.start_span(APP_SPAN, tid, rid, span_type="CHAIN", start_time_ns=ns(sent))
         client.end_span(tid, s.span_id, end_time_ns=ns(called))
     if root_g:
-        g = client.start_span("Genie One", tid, rid, span_type="AGENT", start_time_ns=g0,
-                              attributes={"response_id": r.get("response_id"), "channel": r.get("channel")})
+        attrs = {"response_id": r.get("response_id"), "channel": r.get("channel")}
+        if r.get("used_memory") is not None:
+            attrs["used_memory"] = bool(r["used_memory"])     # from Genie's step list (not in Genie's trace)
+        g = client.start_span("Genie One", tid, rid, span_type="AGENT", start_time_ns=g0, attributes=attrs)
         first = tools[0]["start_ns"] if tools else g1
         last = max((t["end_ns"] for t in tools), default=g1)
         sp = client.start_span("search & plan", tid, g.span_id, span_type="RETRIEVER", start_time_ns=g0)
@@ -147,7 +177,8 @@ def main() -> int:
 
     if not a.no_mlflow:
         import mlflow
-        from mlflow.entities import Feedback
+        from mlflow.entities import AssessmentSource, Feedback, Trace
+        from mlflow.genai.judges import is_correct
         from mlflow.genai.scorers import Correctness, scorer
 
         os.environ.setdefault("DATABRICKS_CONFIG_PROFILE", C.get(cfg, "auth.databricks_profile"))
@@ -157,37 +188,38 @@ def main() -> int:
         correctness = Correctness(model=f"databricks:/{judge}") if judge else Correctness()
 
         @scorer
-        def number_match(inputs, outputs, expectations):
-            ok, why = scoring.number_check(expectations["expected_response"], outputs.get("response", ""), tol)
+        def number_match(outputs, expectations):
+            ok, why = scoring.number_check((expectations or {}).get("expected_response", ""),
+                                           (outputs or {}).get("response", ""), tol)
             return None if ok is None else Feedback(value=ok, rationale=why)
 
-        # Per-question timings and counts as their own assessments, so the evaluation view shows them
-        # beside correctness for every question (and MLflow averages them at the top).
-        secs = lambda v: None if v is None else round(v / 1000, 1)
-
-        def measures(r: dict) -> dict:
-            m = {"genie_total_s": secs(r.get("genie_total_ms")), "search_plan_s": secs(r.get("search_plan_ms")),
-                 "querying_s": secs(r.get("querying_ms")), "writing_s": secs(r.get("writing_ms")),
-                 "e2e_s": secs(r.get("e2e_ms")), "app_before_genie_s": secs(r.get("app_before_genie_ms")),
-                 "sql_count": r.get("trace_sql_count"), "used_memory": r.get("used_memory")}
-            return {k: v for k, v in m.items() if v is not None}
-
-        def _measure(name: str):
-            def fn(outputs):
-                v = (outputs.get("measures") or {}).get(name)
+        # One scorer per metric, each reading its value from the question's trace (numbers, not pass/fail).
+        def _metric(name: str):
+            def fn(trace):
+                v = trace_metrics(trace).get(name)
                 return None if v is None else Feedback(value=v)
             fn.__name__ = name
             return scorer(fn)
 
-        timing_scorers = [_measure(n) for n in ("genie_total_s", "search_plan_s", "querying_s", "writing_s",
-                                                "e2e_s", "app_before_genie_s", "sql_count", "used_memory")]
+        metric_scorers = [_metric(n) for n in METRICS]
+        code_source = AssessmentSource(source_type="CODE", source_id="genie-one-eval")
+
+        # Capture MLflow's warnings during the run, to see why any results fail to save.
+        warnings_seen: list[str] = []
+
+        class _Catch(logging.Handler):
+            def emit(self, rec):
+                warnings_seen.append(rec.getMessage())
+
+        catcher = _Catch(level=logging.WARNING)
+        logging.getLogger("mlflow").addHandler(catcher)
         spans_by = traces.timeline(cfg, [r["response_id"] for r in rows])
         client = mlflow.MlflowClient()
         with mlflow.start_run(run_name=rnd) as run:
             # One trace per question with Genie's real timeline; the evaluation runs on these traces.
             built = []
             for r in rows:
-                outputs = {"response": r["answer"], "measures": measures(r)}
+                outputs = {"response": r["answer"]}
                 tid = build_trace(client, run.info.experiment_id, run.info.run_id, r,
                                   spans_by.get(r["response_id"], []), outputs,
                                   {"round": rnd, "source": str(r.get("source", "")), "sheet_index": str(r["sheet_index"])})
@@ -216,12 +248,68 @@ def main() -> int:
             mlflow.log_params({"round": rnd, "sources": ",".join(sources), "sheet_rows": len(sheet),
                                "matched": len(rows), "number_tolerance_pct": tol})
             mlflow.set_tags({"round": rnd, "sources": ",".join(sources)})
-            res = mlflow.genai.evaluate(data=data, scorers=[correctness, number_match, *timing_scorers])
-            df = res.result_df
-            for r, (_, d) in zip(rows, df.iterrows()):
-                v = d.get("correctness/value")
-                r["judge_correct"] = None if v is None else str(v).lower() in ("yes", "true")
-                r["correct"] = r["number_match"] if r["number_match"] is not None else r["judge_correct"]
+            res = mlflow.genai.evaluate(data=data, scorers=[correctness, number_match, *metric_scorers])
+            logging.getLogger("mlflow").removeHandler(catcher)
+
+            # Line results up by the sheet row tagged on each trace, not by position (MLflow scores
+            # rows in parallel and evaluates its own copy of each trace).
+            by_idx = {r["sheet_index"]: r for r in rows}
+            to_bool = lambda v: None if v is None else str(v).lower() in ("yes", "true")
+            df = res.result_df if res.result_df is not None else []
+            for _, d in (df.iterrows() if len(df) else []):
+                tr = d.get("trace")
+                if isinstance(tr, str):                       # the results table holds traces as JSON text
+                    tr = Trace.from_json(tr)
+                idx = ((tr.info.tags or {}) if tr is not None else {}).get("sheet_index")
+                r = by_idx.get(int(idx)) if idx is not None else None
+                if r is not None:
+                    r["eval_trace_id"] = d.get("trace_id")
+                    r["judge_correct"] = to_bool(d.get("correctness/value"))
+
+            # Check every evaluated trace has all its values; re-save any that didn't land.
+            # (Flush and pause first, so values still being saved in the background aren't mistaken for missing.)
+            if hasattr(mlflow, "flush_trace_async_logging"):
+                mlflow.flush_trace_async_logging()
+            time.sleep(10)
+            repaired: list[str] = []
+            for r, tid, _ in built:
+                target = r.get("eval_trace_id") or tid
+                t = None
+                for _ in range(5):
+                    t = mlflow.get_trace(target)
+                    if t is not None:
+                        break
+                    time.sleep(2)
+                have = {a.name for a in ((t.info.assessments or []) if t is not None else [])}
+                fixed = []
+                if "expected_response" not in have:
+                    mlflow.log_expectation(trace_id=target, name="expected_response", value=r["expected_answer"])
+                    fixed.append("expected_response")
+                ok, why = scoring.number_check(r["expected_answer"], r["answer"], tol)
+                if ok is not None and "number_match" not in have:
+                    mlflow.log_feedback(trace_id=target, name="number_match", value=ok, rationale=why, source=code_source)
+                    fixed.append("number_match")
+                for name, val in trace_metrics(t).items():
+                    if name not in have:
+                        mlflow.log_feedback(trace_id=target, name=name, value=val, source=code_source)
+                        fixed.append(name)
+                if "correctness" not in have:
+                    fb = is_correct(request=r["sheet_question"], response=r["answer"],
+                                    expected_response=r["expected_answer"], name="correctness",
+                                    **({"model": f"databricks:/{judge}"} if judge else {}))
+                    mlflow.log_feedback(trace_id=target, name="correctness", value=fb.value, rationale=fb.rationale,
+                                        source=AssessmentSource(source_type="LLM_JUDGE", source_id="is_correct"))
+                    r["judge_correct"] = to_bool(fb.value)
+                    fixed.append("correctness")
+                if fixed:
+                    repaired.append(f"[{r['sheet_index']}] {', '.join(fixed)}")
+            for r in rows:
+                r["correct"] = r["number_match"] if r["number_match"] is not None else r.get("judge_correct")
+            if repaired:
+                print(f"Re-saved values MLflow had dropped on {len(repaired)} questions: " + "; ".join(repaired))
+            if warnings_seen:
+                uniq = list(dict.fromkeys(w[:200] for w in warnings_seen))
+                print(f"MLflow warnings during the run ({len(warnings_seen)}): " + " | ".join(uniq[:5]))
             metrics = scoring.summary(rows)
             mlflow.log_metrics(metrics)
             keep = ["sheet_index", "sheet_question", "expected_answer", "answer", "correct", "number_match",
