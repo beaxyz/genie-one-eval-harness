@@ -2,7 +2,7 @@
 
 Measures how accurately and how fast Genie One answers real questions asked through the ChatGPT/Codex app, and how that changes as you curate (certification, metric views, Pages, instructions).
 
-> **Status: in progress.** Ready: `config.yml`, the question sheet, the **collector**, **trace enrichment**, the **re-run tool** and **scoring + MLflow** (tested on macOS against the ChatGPT/Codex app and FEVM). Still to come: the Databricks Asset Bundle, a results table and dashboard. `geval.py`, `sql/` and `viewask/` are dry-run code kept for that refactor.
+> **Status: ready for trials.** `config.yml`, the question sheet, the **collector**, **trace enrichment**, the **re-run tool** and **scoring + MLflow** are tested on macOS against the ChatGPT/Codex app and FEVM. Results live in MLflow (per-question scores, timings and traces), so no separate dashboard or Asset Bundle is needed. Windows is untested. `geval.py`, `sql/` and `viewask/` are dry-run code, kept until the new path has replaced them.
 
 ## Who does what
 
@@ -217,5 +217,4 @@ jobs/enrich.py              # joins collector rows with Genie's traces (for insp
 jobs/rerun.py               # asks the sheet through view_ask, for curation rounds
 jobs/score.py               # match + score + MLflow run per round
 AGENTS.md                   # instructions Codex follows when a tester asks it to set up / run things
-(coming) databricks.yml (Asset Bundle), results table + dashboard
 ```
