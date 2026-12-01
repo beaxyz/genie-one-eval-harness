@@ -2,7 +2,19 @@
 
 Measures how accurately and how fast Genie One answers real questions asked through the ChatGPT/Codex app, and how that changes as you curate (certification, metric views, Pages, instructions).
 
-> **Status: draft layout.** The question template and config are ready. The code is being moved over from the dry-run harness (`genie_codex_evals`) and isn't here yet.
+> **Status: in progress.** Ready: `config.yml`, the question template and the **collector** (tested against the ChatGPT/Codex app, `direct` connection). Still to come: trace enrichment, matching, scoring + MLflow, the re-run tool and the Databricks Asset Bundle. `geval.py`, `sql/` and `viewask/` are dry-run code kept for that refactor.
+
+## Running the collector (on a tester's laptop)
+
+Needs [uv](https://docs.astral.sh/uv/) and a Databricks CLI login for the workspace (`databricks auth login --profile <name>`), named in `config.yml` under `auth.databricks_profile`.
+
+```bash
+uv run collector/collect.py                      # last 7 days: timings + Genie steps, upload to collector.upload_to
+uv run collector/collect.py --since 2026-12-01   # only logs changed since a date
+uv run collector/collect.py --no-upload          # local file only (~/.genie_one_eval/collector/)
+```
+
+One row per Genie call: `sent_at`, `genie_called_at`, `turn_ended_at`, `app_before_genie_ms`, `final_answer_after_call_ms`, `e2e_ms`, `response_id`, `conversation_id`, `genie_link`, and from Genie's step list `used_memory`, `sql_count`, `agent_calls`, `step_names`. No chat content is written: questions, answers and SQL come from the Genie trace table, joined on `response_id`. Run it as the tester who asked (Genie only returns your own conversations), ideally at the end of each day.
 
 ## How it works
 

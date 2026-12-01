@@ -15,3 +15,5 @@ codex_homes/*/skills/.system/
 # Raw MCP probe outputs/logs: Genie panel data can embed short-lived access tokens
 viewask/*.json
 viewask/*.log
+# Local test configs (real workspace values): never commit
+config.local.yml
