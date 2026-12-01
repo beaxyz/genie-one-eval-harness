@@ -118,14 +118,35 @@ def main() -> int:
             ok, why = scoring.number_check(expectations["expected_response"], outputs.get("response", ""), tol)
             return None if ok is None else Feedback(value=ok, rationale=why)
 
-        data = [{"inputs": {"question": r["sheet_question"]}, "outputs": {"response": r["answer"]},
+        # Per-question timings and counts as their own assessments, so the evaluation view shows them
+        # beside correctness for every question (and MLflow averages them at the top).
+        secs = lambda v: None if v is None else round(v / 1000, 1)
+
+        def measures(r: dict) -> dict:
+            m = {"genie_total_s": secs(r.get("genie_total_ms")), "search_plan_s": secs(r.get("search_plan_ms")),
+                 "querying_s": secs(r.get("querying_ms")), "writing_s": secs(r.get("writing_ms")),
+                 "e2e_s": secs(r.get("e2e_ms")), "app_before_genie_s": secs(r.get("app_before_genie_ms")),
+                 "sql_count": r.get("trace_sql_count"), "used_memory": r.get("used_memory")}
+            return {k: v for k, v in m.items() if v is not None}
+
+        def _measure(name: str):
+            def fn(outputs):
+                v = (outputs.get("measures") or {}).get(name)
+                return None if v is None else Feedback(value=v)
+            fn.__name__ = name
+            return scorer(fn)
+
+        timing_scorers = [_measure(n) for n in ("genie_total_s", "search_plan_s", "querying_s", "writing_s",
+                                                "e2e_s", "app_before_genie_s", "sql_count", "used_memory")]
+        data = [{"inputs": {"question": r["sheet_question"]},
+                 "outputs": {"response": r["answer"], "measures": measures(r)},
                  "expectations": {"expected_response": r["expected_answer"]}} for r in rows]
         with mlflow.start_run(run_name=rnd):
             sources = sorted({r.get("source", "") for r in rows})
             mlflow.log_params({"round": rnd, "sources": ",".join(sources), "sheet_rows": len(sheet),
                                "matched": len(rows), "number_tolerance_pct": tol})
             mlflow.set_tags({"round": rnd, "sources": ",".join(sources)})
-            res = mlflow.genai.evaluate(data=data, scorers=[correctness, number_match])
+            res = mlflow.genai.evaluate(data=data, scorers=[correctness, number_match, *timing_scorers])
             df = res.result_df
             for r, (_, d) in zip(rows, df.iterrows()):
                 v = d.get("correctness/value")
