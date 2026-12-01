@@ -2,7 +2,7 @@
 
 Measures how accurately and how fast Genie One answers real questions asked through the ChatGPT/Codex app, and how that changes as you curate (certification, metric views, Pages, instructions).
 
-> **Status: in progress.** Ready: `config.yml`, the question template and the **collector** (tested against the ChatGPT/Codex app, `direct` connection). Still to come: trace enrichment, matching, scoring + MLflow, the re-run tool and the Databricks Asset Bundle. `geval.py`, `sql/` and `viewask/` are dry-run code kept for that refactor.
+> **Status: in progress.** Ready: `config.yml`, the question template, the **collector** and **trace enrichment** (both tested against the ChatGPT/Codex app, `direct` connection). Still to come: matching to the question sheet, scoring + MLflow, the re-run tool and the Databricks Asset Bundle. `geval.py`, `sql/` and `viewask/` are dry-run code kept for that refactor.
 
 ## Running the collector (on a tester's laptop)
 
@@ -15,6 +15,18 @@ uv run collector/collect.py --no-upload          # local file only (~/.genie_one
 ```
 
 One row per Genie call: `sent_at`, `genie_called_at`, `turn_ended_at`, `app_before_genie_ms`, `final_answer_after_call_ms`, `e2e_ms`, `response_id`, `conversation_id`, `genie_link`, and from Genie's step list `used_memory`, `sql_count`, `agent_calls`, `step_names`. No chat content is written: questions, answers and SQL come from the Genie trace table, joined on `response_id`. Run it as the tester who asked (Genie only returns your own conversations), ideally at the end of each day.
+
+## Enriching with Genie's traces
+
+Joins the collector's rows with the Genie One trace table (`traces.table`) on `response_id`: who asked, the question and answer, what Genie cited, Genie's own time split (`search_plan_ms`, `querying_ms`, `writing_ms`), SQL count and Genie agent calls (with the agents' space IDs, to check against `genie_agent_expected`). Works for `view_ask` and `genie_ask` answers alike.
+
+```bash
+uv run jobs/enrich.py                                  # collector files from the UC volume
+uv run jobs/enrich.py --local ~/.genie_one_eval/collector
+uv run jobs/enrich.py --all-traces --days 7            # every Genie answer in the window, with or without collector rows
+```
+
+Needs read access to the trace table and a SQL warehouse (`workspace.sql_warehouse_id`). Traces can take a few minutes to land.
 
 ## How it works
 
