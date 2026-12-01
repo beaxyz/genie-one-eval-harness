@@ -184,6 +184,18 @@ def summarise_steps(result: dict, genie_called_at_ms: int | None = None) -> dict
     }
 
 
+def final_answer(result: dict) -> str:
+    """Genie's final answer text from a view_poll_response result (for organiser-side scoring only;
+    never part of what the collector uploads). Any token-like strings are blanked."""
+    import re
+    _, items = _items(result)
+    text = ""
+    for it in items:
+        if it.get("type") == "message" and ((it.get("metadata") or {}).get("ui_type") or "message") != "THOUGHT":
+            text = "".join(c.get("text", "") for c in it.get("content", []) or [] if isinstance(c, dict))
+    return re.sub(r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-.]+", "<redacted>", text)
+
+
 def fetch_steps(g: GenieMcp, conversation_id: str, response_id: str, genie_called_at_ms: int | None) -> dict:
     """Genie's step list for a finished (or running) response, as the app panel would see it."""
     res = g.call_tool("view_poll_response", {"conversation_id": conversation_id, "response_id": response_id}, timeout=60)

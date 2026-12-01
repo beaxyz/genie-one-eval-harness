@@ -1,0 +1,12 @@
+question,expected_answer,genie_link,genie_agent_expected
+"How many people currently work at NorthBridge?","2,482 active employees at the end of February 2026 (latest month); 2,325.8 FTE",,N
+"How many new hires did we make in 2025?","579 hires in 2025",,N
+"How many contractors do we have right now?","271 contractors at the end of February 2026 (latest month)",,N
+"What was EMEA's FTE at the end of 2025?","682.9 FTE in EMEA at the end of December 2025 (730 people)",,N
+"Break down our headcount by region at the end of 2025","December 2025: APAC 413, EMEA 730, North America 1,470 (2,613 total)",,N
+"What was the attrition rate for 2025?","31.7% (882 terminations / average month-end headcount of 2,782.6)",,N
+"What was our overall sick leave rate last year (2025)?","About 6.8% (363,385 sick hours / 5,328,224 paid hours = 6.82%; 6.78% excluding rows with zero paid hours: both correct)",,N
+"Which department lost people fastest in 2025?","Customer Support, attrition about 35.9% (220 terminations / 613.5 average headcount), narrowly ahead of Professional Services (35.8%) and Corporate (35.7%)",,N
+"What happened to Sales headcount over 2025, and why?","Fell from 421 at the end of 2024 to 403 at the end of 2025 (about -18, -4%): 79 hires vs 97 terminations",,N
+"Was APAC sick leave unusual in 2025 compared with other regions?","Moderately elevated: APAC 2025 sick leave about 7.4% vs about 6.3% in 2024 (+1pp), the largest rise of any region (EMEA +0.4pp, North America +0.5pp); highest Apr-Jul and Dec 2025; no single clear driving event",,N
+"Attrition in EMEA Customer Support looks high lately: when did it start and what's behind it?","Started January 2026 (57 terminations vs 7-14 a month in H2 2025); mostly regrettable; headcount fell from 162 in Dec to about 100 in Feb; coincides with the 5 January 2026 reorg merging Tier-1 and Tier-2 support; sick leave rose to about 15%",,N

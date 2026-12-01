@@ -64,6 +64,23 @@ def _first_text(messages: str | None, role: str | None = None, last: bool = Fals
     return (texts[-1] if last else texts[0]) if texts else ""
 
 
+def _final_answer(messages: str | None) -> str:
+    """Genie's final reply: every text part of the last assistant message that has text
+    (a long answer comes as several parts: headline, chart placeholders, detail). Charts are dropped."""
+    try:
+        msgs = json.loads(messages or "[]")
+    except ValueError:
+        return ""
+    for m in reversed(msgs):
+        if m.get("role") != "assistant":
+            continue
+        texts = [p.get("content", "") for p in (m.get("parts") or []) if p.get("type") == "text" and p.get("content")]
+        texts = [t for t in texts if not t.strip().startswith("![Visualization]")]
+        if texts:
+            return "\n\n".join(texts)
+    return ""
+
+
 def _citations(raw: str | None) -> list[dict]:
     try:
         return [{"type": c.get("asset_type"), "id": c.get("identifier")} for c in json.loads(raw or "[]")]
@@ -136,7 +153,7 @@ def _shape(x: dict) -> dict:
         "user_id": x.get("user_id"),
         "requester_id": x.get("requester_id"),
         "question": _first_text(x.get("input_messages"), role="user"),
-        "answer": _first_text(x.get("output_messages"), last=True),
+        "answer": _final_answer(x.get("output_messages")),
         "citations": _citations(x.get("citations")),
         "genie_total_ms": ms(t0, t1),
         "search_plan_ms": ms(t0, f if f is not None else t1),

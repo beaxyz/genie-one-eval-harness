@@ -24,6 +24,15 @@ def load(path: str | os.PathLike | None = None) -> dict:
     return cfg
 
 
+def read_text(cfg: dict, path: str) -> str:
+    """A text file from a UC volume (/Volumes/...) or the local disk."""
+    if path.startswith("/Volumes/"):
+        from databricks.sdk import WorkspaceClient
+        w = WorkspaceClient(profile=get(cfg, "auth.databricks_profile"))
+        return w.files.download(path).contents.read().decode()
+    return Path(path).expanduser().read_text()
+
+
 def get(cfg: dict, dotted: str, *, required: bool = True, default=None):
     """cfg value by 'section.key'. Expands ~ in strings. Raises if required and missing or still a <placeholder>."""
     cur = cfg
