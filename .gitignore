@@ -1,0 +1,8 @@
+# Python
+__pycache__/
+*.pyc
+# OS
+.DS_Store
+# Local configs and sheets with real workspace values: never commit
+config.local.yml
+templates/*_trial.csv
