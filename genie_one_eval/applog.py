@@ -99,7 +99,7 @@ def genie_calls(path: Path, originators: list[str] | None = None) -> list[dict]:
             "originator": meta.get("originator"),
             "sent_at_ms": s,
             "turn_ended_at_ms": end,
-            "app_before_genie_ms": (c["genie_called_at_ms"] - s) if (s and c["genie_called_at_ms"]) else None,
+            "codex_to_genie_ms": (c["genie_called_at_ms"] - s) if (s and c["genie_called_at_ms"]) else None,
         })
         rows.append(c)
     return rows
