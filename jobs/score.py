@@ -8,8 +8,14 @@ Answers come from the re-run tool's files (~/.genie_one_eval/rerun/) and/or the 
 (UC volume or a local folder), joined with Genie's trace on response_id for the question, answer,
 citations and Genie's time split.
 
+With --all-traces, every Genie answer in the trace window is used as an answer source — no
+collector or re-run needed.  Sheet rows are matched to answers by genie_link or question text.
+This lets testers ask questions in any interface (browser or app) without installing anything;
+only the organiser runs this script.
+
     uv run jobs/score.py --sheet my_questions.csv --round baseline --rerun latest
     uv run jobs/score.py --round week1 --collector-local ~/.genie_one_eval/collector
+    uv run jobs/score.py --round week1 --all-traces
 """
 from __future__ import annotations
 
@@ -26,8 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from genie_one_eval import config as C, scoring, traces  # noqa: E402
 
 HOME = Path.home() / ".genie_one_eval"
-APP_SPAN = "app: model decides, calls Genie"
-METRICS = ("genie_total_s", "search_plan_s", "querying_s", "writing_s", "e2e_s", "app_before_genie_s",
+APP_SPAN = "codex → genie"
+METRICS = ("genie_total_s", "search_plan_s", "querying_s", "writing_s", "e2e_s", "codex_to_genie_s",
            "sql_count", "used_memory")
 
 
@@ -47,7 +53,7 @@ def trace_metrics(trace) -> dict:
         "search_plan_s": secs(named("search & plan")),
         "querying_s": round((max(s.end_time_ns for s in tools) - min(s.start_time_ns for s in tools)) / 1e9, 1) if tools else None,
         "writing_s": secs(named("writing answer")),
-        "app_before_genie_s": secs(app),
+        "codex_to_genie_s": secs(app),
         "e2e_s": secs(roots) if app else None,           # message sent -> Genie's answer (app answers only)
         "sql_count": len(named("SQL query")) if genie else None,
         "used_memory": genie[0].get_attribute("used_memory") if genie else None,
@@ -89,7 +95,7 @@ def collector_rows(cfg: dict, local: str | None, use_volume: bool) -> list[dict]
 def build_trace(client, exp_id: str, run_id: str, r: dict, spans: list[dict], outputs: dict, tags: dict) -> str:
     """One MLflow trace per question with Genie's real timeline (times from Genie's own trace):
       root = the whole wait (app: message sent -> Genie's answer; re-run: Genie's total)
-        app: model decides, calls Genie     (app answers only)
+        codex → genie                        (app answers only)
         Genie One
           search & plan -> each SQL query / Genie agent call -> writing answer"""
     root_g = next((s for s in spans if s["name"] == traces.ROOT_SPAN), None)
@@ -138,6 +144,9 @@ def main() -> int:
     ap.add_argument("--rerun", help="'latest' for this round's newest re-run file, or a path")
     ap.add_argument("--collector-local", help="read collector files from this folder")
     ap.add_argument("--collector-volume", action="store_true", help="read collector files from collector.upload_to")
+    ap.add_argument("--all-traces", action="store_true",
+                    help="use every Genie answer in the trace window (traces.lookback_days) as the answer source; "
+                         "no collector or re-run needed. Sheet rows are matched by genie_link or question text")
     ap.add_argument("--no-mlflow", action="store_true", help="print the scores only")
     a = ap.parse_args()
     try:
@@ -151,18 +160,34 @@ def main() -> int:
 
     answers = [r for r in rerun_rows(a.rerun, rnd) if r.get("response_id")]
     answers += collector_rows(cfg, a.collector_local, a.collector_volume)
+
+    if a.all_traces:
+        # Pull every Genie answer in the trace window; no collector or re-run needed.
+        trace_rows = traces.fetch(cfg, None, None)
+        existing_ids = {r.get("response_id") for r in answers}
+        for t in trace_rows:
+            if t["response_id"] not in existing_ids:
+                t["source"] = "trace"
+                answers.append(t)
+
     if not answers:
-        print("No answers found: pass --rerun latest and/or --collector-local / --collector-volume.")
+        print("No answers found: pass --rerun latest, --collector-local/--collector-volume, or --all-traces.")
         return 1
 
-    # Join Genie's trace (question, answer, citations, time split) on response_id
-    tr = {t["response_id"]: t for t in traces.fetch(cfg, [r["response_id"] for r in answers])}
+    # Join Genie's trace (question, answer, citations, time split) on response_id.
+    # --all-traces rows already come from the trace table with question/answer populated;
+    # collector/re-run rows only have response_id, so fetch their traces by ID.
+    need_trace = [r for r in answers if not r.get("question")]
+    if need_trace:
+        tr = {t["response_id"]: t for t in traces.fetch(cfg, [r["response_id"] for r in need_trace])}
+    else:
+        tr = {}
     for r in answers:
         t = tr.get(r["response_id"], {})
         r.update({k: v for k, v in t.items() if v not in (None, "", [])})
         r.setdefault("question", t.get("question"))
-        r["answer"] = t.get("answer") or r.get("answer_from_poll") or ""
-        r["has_trace"] = bool(t)
+        r["answer"] = t.get("answer") or r.get("answer_from_poll") or r.get("answer") or ""
+        r["has_trace"] = bool(t) or bool(r.get("genie_total_ms"))
 
     pairs, unmatched = scoring.match(sheet, answers)
     rows = []
@@ -314,7 +339,7 @@ def main() -> int:
             mlflow.log_metrics(metrics)
             keep = ["sheet_index", "sheet_question", "expected_answer", "answer", "correct", "number_match",
                     "judge_correct", "number_detail", "genie_total_ms", "search_plan_ms", "querying_ms",
-                    "writing_ms", "e2e_ms", "app_before_genie_ms", "used_memory", "trace_sql_count",
+                    "writing_ms", "e2e_ms", "codex_to_genie_ms", "used_memory", "trace_sql_count",
                     "trace_agent_calls", "genie_agent_expected", "channel", "source", "tester", "response_id",
                     "genie_link"]
             mlflow.log_table({k: [json.dumps(r.get(k)) if isinstance(r.get(k), (list, dict)) else r.get(k) for r in rows]
