@@ -272,7 +272,7 @@ With `--all-traces`, every Genie answer in the trace window (`traces.lookback_da
 
 ### Re-run rounds (before / after curation)
 
-`jobs/rerun.py` asks every sheet question through `view_ask` (the same calls the app's panel makes) as the signed-in user, so each curation round (baseline, +certification, +metric-views, +pages) is asked the same way. Genie memory applies: reword the sheet or use a fresh test user between rounds if you want cold results.
+Once you've made curation changes — adding certification, metric views, ontology snippets landing, Pages, instructions — you want to see whether Genie's answers improved. `jobs/rerun.py` replays the same question sheet through `view_ask` (the same MCP calls the app panel makes) as a dedicated test user, so each curation round is asked the same way. No app is involved, so there's no Codex overhead — just Genie's own time. One MLflow run per round makes before/after like for like. This is for phase 3, after the baseline is established.
 
 ```bash
 uv run jobs/rerun.py --round baseline
