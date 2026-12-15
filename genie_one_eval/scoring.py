@@ -164,7 +164,7 @@ def summary(rows: list[dict]) -> dict:
         "writing_s_mean": mean(s("writing_ms")),
         "e2e_s_p50": pct(s("e2e_ms"), 50),
         "e2e_s_p95": pct(s("e2e_ms"), 95),
-        "app_before_genie_s_mean": mean(s("app_before_genie_ms")),
+        "codex_to_genie_s_mean": mean(s("codex_to_genie_ms")),
         "memory_used_rate": mean([1.0 if r.get("used_memory") else 0.0 for r in rows if r.get("used_memory") is not None]),
         "sql_count_mean": mean([r["trace_sql_count"] for r in rows if r.get("trace_sql_count") is not None]),
         "agent_routed_when_expected": mean([1.0 if (r.get("trace_agent_calls") or 0) > 0 else 0.0 for r in agent_rows]),
