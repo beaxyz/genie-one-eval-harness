@@ -192,7 +192,10 @@ def main() -> int:
     pairs, unmatched = scoring.match(sheet, answers)
     rows = []
     for row, ans in pairs:
-        ok, why = scoring.number_check(row["expected_answer"], ans["answer"], tol)
+        if row["expected_answer"]:
+            ok, why = scoring.number_check(row["expected_answer"], ans["answer"], tol)
+        else:
+            ok, why = None, "no expected answer"
         rows.append({**{k: v for k, v in ans.items() if k != "answer_from_poll"},
                      "sheet_index": row["sheet_index"], "sheet_question": row["question"],
                      "expected_answer": row["expected_answer"], "genie_agent_expected": row["genie_agent_expected"],
@@ -204,18 +207,29 @@ def main() -> int:
         import mlflow
         from mlflow.entities import AssessmentSource, Feedback, Trace
         from mlflow.genai.judges import is_correct
-        from mlflow.genai.scorers import Correctness, scorer
+        from mlflow.genai.scorers import scorer
 
         os.environ.setdefault("DATABRICKS_CONFIG_PROFILE", C.get(cfg, "auth.databricks_profile"))
         mlflow.set_tracking_uri("databricks")
         mlflow.set_experiment(C.get(cfg, "results.mlflow_experiment"))
         judge = C.get(cfg, "scoring.judge_endpoint", required=False)
-        correctness = Correctness(model=f"databricks:/{judge}") if judge else Correctness()
+
+        @scorer
+        def correctness(inputs, outputs, expectations):
+            exp = ((expectations or {}).get("expected_response") or "").strip()
+            if not exp:
+                return None
+            return is_correct(request=(inputs or {}).get("question", ""),
+                              response=(outputs or {}).get("response", ""),
+                              expected_response=exp, name="correctness",
+                              **({"model": f"databricks:/{judge}"} if judge else {}))
 
         @scorer
         def number_match(outputs, expectations):
-            ok, why = scoring.number_check((expectations or {}).get("expected_response", ""),
-                                           (outputs or {}).get("response", ""), tol)
+            exp = ((expectations or {}).get("expected_response") or "").strip()
+            if not exp:
+                return None
+            ok, why = scoring.number_check(exp, (outputs or {}).get("response", ""), tol)
             return None if ok is None else Feedback(value=ok, rationale=why)
 
         # One scorer per metric, each reading its value from the question's trace (numbers, not pass/fail).
@@ -260,8 +274,9 @@ def main() -> int:
                     if tr is not None:
                         break
                     time.sleep(2)
-                row = {"inputs": {"question": r["sheet_question"]}, "outputs": outputs,
-                       "expectations": {"expected_response": r["expected_answer"]}}
+                row = {"inputs": {"question": r["sheet_question"]}, "outputs": outputs}
+                if r["expected_answer"]:
+                    row["expectations"] = {"expected_response": r["expected_answer"]}
                 if tr is not None:
                     row["trace"] = tr
                 data.append(row)
@@ -279,7 +294,7 @@ def main() -> int:
             # Line results up by the sheet row tagged on each trace, not by position (MLflow scores
             # rows in parallel and evaluates its own copy of each trace).
             by_idx = {r["sheet_index"]: r for r in rows}
-            to_bool = lambda v: None if v is None else str(v).lower() in ("yes", "true")
+            to_bool = lambda v: None if (v is None or v != v) else str(v).lower() in ("yes", "true")
             df = res.result_df if res.result_df is not None else []
             for _, d in (df.iterrows() if len(df) else []):
                 tr = d.get("trace")
@@ -289,7 +304,7 @@ def main() -> int:
                 r = by_idx.get(int(idx)) if idx is not None else None
                 if r is not None:
                     r["eval_trace_id"] = d.get("trace_id")
-                    r["judge_correct"] = to_bool(d.get("correctness/value"))
+                    r["judge_correct"] = to_bool(d.get("correctness/value")) if r["expected_answer"] else None
 
             # Check every evaluated trace has all its values; re-save any that didn't land.
             # (Flush and pause first, so values still being saved in the background aren't mistaken for missing.)
@@ -307,18 +322,19 @@ def main() -> int:
                     time.sleep(2)
                 have = {a.name for a in ((t.info.assessments or []) if t is not None else [])}
                 fixed = []
-                if "expected_response" not in have:
+                if r["expected_answer"] and "expected_response" not in have:
                     mlflow.log_expectation(trace_id=target, name="expected_response", value=r["expected_answer"])
                     fixed.append("expected_response")
-                ok, why = scoring.number_check(r["expected_answer"], r["answer"], tol)
-                if ok is not None and "number_match" not in have:
-                    mlflow.log_feedback(trace_id=target, name="number_match", value=ok, rationale=why, source=code_source)
-                    fixed.append("number_match")
+                if r["expected_answer"]:
+                    ok, why = scoring.number_check(r["expected_answer"], r["answer"], tol)
+                    if ok is not None and "number_match" not in have:
+                        mlflow.log_feedback(trace_id=target, name="number_match", value=ok, rationale=why, source=code_source)
+                        fixed.append("number_match")
                 for name, val in trace_metrics(t).items():
                     if name not in have:
                         mlflow.log_feedback(trace_id=target, name=name, value=val, source=code_source)
                         fixed.append(name)
-                if "correctness" not in have:
+                if r["expected_answer"] and "correctness" not in have:
                     fb = is_correct(request=r["sheet_question"], response=r["answer"],
                                     expected_response=r["expected_answer"], name="correctness",
                                     **({"model": f"databricks:/{judge}"} if judge else {}))
@@ -329,7 +345,7 @@ def main() -> int:
                 if fixed:
                     repaired.append(f"[{r['sheet_index']}] {', '.join(fixed)}")
             for r in rows:
-                r["correct"] = r["number_match"] if r["number_match"] is not None else r.get("judge_correct")
+                r["correct"] = (r["number_match"] if r["number_match"] is not None else r.get("judge_correct")) if r["expected_answer"] else None
             if repaired:
                 print(f"Re-saved values MLflow had dropped on {len(repaired)} questions: " + "; ".join(repaired))
             if warnings_seen:
